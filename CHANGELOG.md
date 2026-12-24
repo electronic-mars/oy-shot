@@ -5,6 +5,10 @@ Each version is a git tag `vX.Y.Z`; the installer for it is attached to the GitH
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-24
+
+- A new icon: a camera with the corners of a chosen area.
+
 ## [0.1.0] - 2026-12-24
 
 The first version.
