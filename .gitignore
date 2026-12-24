@@ -1,0 +1,6 @@
+target/
+out/
+dist/
+__pycache__/
+# The release signing key: it belongs in the repository secret only (tools/make_update_key.py)
+.update-signing-key.pem

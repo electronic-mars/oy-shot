@@ -1,0 +1,17 @@
+1 ICON "oyshot.ico"
+1 24 "oyshot.manifest"
+1 VERSIONINFO
+FILEVERSION @COMMAS@,0
+PRODUCTVERSION @COMMAS@,0
+{
+  BLOCK "StringFileInfo" { BLOCK "040904b0" {
+    VALUE "CompanyName", "Oleksandr Kyrychenko"
+    VALUE "FileDescription", "OY Shot"
+    VALUE "ProductName", "OY Shot"
+    VALUE "FileVersion", "@VERSION@"
+    VALUE "ProductVersion", "@VERSION@"
+    VALUE "LegalCopyright", "Oleksandr Kyrychenko, GNU GPL v3"
+    VALUE "OriginalFilename", "OYShot.exe"
+  } }
+  BLOCK "VarFileInfo" { VALUE "Translation", 0x409, 1200 }
+}

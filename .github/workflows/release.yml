@@ -1,0 +1,82 @@
+name: release
+
+# A tag like v0.1.0 builds the program and its installer on a clean machine, signs the installer
+# for the updater (src/update.rs) and publishes the release with latest.json beside it. A push to
+# a branch, or a manual run, builds and checks the same way and publishes nothing.
+on:
+  push:
+    branches: ['**']
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: The tag and Cargo.toml agree on the version
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"').Matches[0].Groups[1].Value
+          if ("${{ github.ref_type }}" -eq "tag" -and "${{ github.ref_name }}" -ne "v$version") {
+            "::error::the tag says ${{ github.ref_name }} and Cargo.toml says $version"; exit 1 }
+          "VERSION=$version" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Inno Setup
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Select-Object -Last 3 }
+          if (-not (Test-Path $iscc)) { "::error::no Inno Setup at $iscc"; exit 1 }
+
+      - name: Build the program and the installer
+        shell: cmd
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update || exit /b 1
+          call tools\build.cmd || (echo ::error::tools\build.cmd failed & exit /b 1)
+
+      - name: Check the built program
+        shell: pwsh
+        run: |
+          # no screens and no languages to read like those of a person's computer: those checks are
+          # told of and do not stop the build, the others do
+          $p = Start-Process dist\OYShot.exe -ArgumentList '--selftest','out\self' -PassThru -Wait
+          if (-not (Test-Path out\self\report.txt)) { "::error::the self-test did not end ($($p.ExitCode))"; exit 1 }
+          Get-Content out\self\report.txt -Encoding utf8
+          $bad = Select-String -Path out\self\report.txt -Pattern '^FAIL' | Where-Object { $_.Line -notmatch 'text read|every monitor' }
+          if ($bad) { "::error::$($bad[0].Line)"; exit 1 }
+
+      - name: Sign the installer for the updater
+        shell: pwsh
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          # An installed copy takes nothing this key did not sign: a release without it is one
+          # nobody can update to. A branch run without the key only says so.
+          if (-not $env:UPDATE_SIGNING_KEY) {
+            if ("${{ github.ref_type }}" -eq "tag") { "::error::the secret UPDATE_SIGNING_KEY is not set"; exit 1 }
+            "::warning::UPDATE_SIGNING_KEY is not set: this branch run is not signed"; exit 0
+          }
+          python -m pip install --quiet cryptography
+          $setup = "dist\OYShot-$env:VERSION-setup.exe"
+          $url = "https://github.com/${{ github.repository }}/releases/download/v$env:VERSION/OYShot-$env:VERSION-setup.exe"
+          # the script's last line is its reason: an annotation, readable without opening the log
+          $said = (python tools\sign_release.py dist\OYShot.exe $setup $env:VERSION $url 2>&1 | Out-String).Trim()
+          $said
+          if ($LASTEXITCODE -ne 0) { "::error::the installer was not signed: $(($said -split "`n")[-1])"; exit 1 }
+
+      - name: Publish the release
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $setup = "dist\OYShot-$env:VERSION-setup.exe"
+          python tools\release_notes.py $env:VERSION $setup notes.md
+          if ($LASTEXITCODE -ne 0) { "::error::no release notes for $env:VERSION in CHANGELOG.md"; exit 1 }
+          gh release create "${{ github.ref_name }}" $setup dist\latest.json --title "OY Shot $env:VERSION" --notes-file notes.md
+          if ($LASTEXITCODE -ne 0) { "::error::the release was not created"; exit 1 }

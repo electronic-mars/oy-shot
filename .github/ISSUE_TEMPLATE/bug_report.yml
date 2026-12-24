@@ -1,0 +1,30 @@
+name: Bug report
+description: Something in OY Shot does not work as it should
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, what the program did instead. A picture helps; look it over for anything private first.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: OY Shot version
+      description: The last line of the settings shows it.
+      placeholder: "0.1.0"
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows
+      placeholder: "Windows 11 (10.0.26100)"
+  - type: input
+    id: monitors
+    attributes:
+      label: Monitors
+      description: How many, their sizes and scales, if it is about what is on the screen.
+      placeholder: "2560x1600 at 125 %, 1920x1080 at 100 %"
