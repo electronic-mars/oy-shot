@@ -1,36 +1,85 @@
 //! Text out of a picture, by the recogniser that is in Windows itself. Nothing leaves the computer.
 use windows::Globalization::Language;
 use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
-use windows::Media::Ocr::OcrEngine;
+use windows::Media::Ocr::{OcrEngine, OcrWord};
 use windows::Storage::Streams::DataWriter;
 use windows::core::*;
 
+use crate::gfx::R;
 use crate::output::Pic;
 
+/// A word and its place in the picture.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Word {
+    pub text: String,
+    pub r: R,
+}
+
+pub type Lines = Vec<Vec<Word>>;
+
+/// The place all the words take together.
+pub fn bounds(words: &[Word]) -> R {
+    words.iter().map(|w| w.r).reduce(|a, b| a.or(&b)).unwrap_or_default()
+}
+
+pub fn joined(lines: &Lines) -> String {
+    lines.iter().map(|l| l.iter().map(|w| &*w.text).collect::<Vec<_>>().join(" ")).collect::<Vec<_>>().join("\n")
+}
+
 /// Read in every language Windows can read here, and the most sensible of the results.
-pub fn read(pic: &Pic) -> Result<String> {
+pub fn read(pic: &Pic) -> Result<Lines> {
     let max = OcrEngine::MaxImageDimension()? as i32;
     let small = (pic.w.max(pic.h) * 2 <= max).then(|| twice(pic));
+    let k = if small.is_some() { 2.0 } else { 1.0 };
     let pic = small.as_ref().unwrap_or(pic);
     let bytes: Vec<u8> = pic.px.iter().flat_map(|p| p.to_le_bytes()).collect();
     let w = DataWriter::new()?;
     w.WriteBytes(&bytes)?;
     let bmp = SoftwareBitmap::CreateCopyFromBuffer(&w.DetachBuffer()?, BitmapPixelFormat::Bgra8, pic.w, pic.h)?;
-    let mut best = (f32::MIN, String::new());
+    let mut best = (f32::MIN, vec![]);
     for lang in OcrEngine::AvailableRecognizerLanguages()? {
-        let text = one(&bmp, &lang)?;
-        let mark = sense(&text, &lang.LanguageTag()?.to_string_lossy());
+        let lines = one(&bmp, &lang, k)?;
+        let mark = sense(&joined(&lines), &lang.LanguageTag()?.to_string_lossy());
         if mark > best.0 {
-            best = (mark, text);
+            best = (mark, lines);
         }
     }
-    Ok(best.1)
+    Ok(rows(best.1))
 }
 
-fn one(bmp: &SoftwareBitmap, lang: &Language) -> Result<String> {
+/// Windows cuts a line at every wide space; the pieces that stand near are one line again.
+fn rows(lines: Lines) -> Lines {
+    let mut pieces: Vec<_> = lines.into_iter().enumerate().filter(|l| !l.1.is_empty()).collect();
+    pieces.sort_by_key(|l| bounds(&l.1).l);
+    let mut rows: Vec<(usize, Vec<Word>)> = vec![];
+    for (i, piece) in pieces {
+        let b = bounds(&piece);
+        let near = rows.iter_mut().find(|r| {
+            let a = bounds(&r.1);
+            let h = a.h().min(b.h());
+            a.b.min(b.b) - a.t.max(b.t) > h / 2 && (-h..2 * h).contains(&(b.l - a.r))
+        });
+        match near {
+            Some(r) => {
+                r.0 = r.0.min(i);
+                r.1.extend(piece);
+            }
+            None => rows.push((i, piece)),
+        }
+    }
+    rows.sort_by_key(|r| r.0);
+    rows.into_iter().map(|r| r.1).collect()
+}
+
+/// `k`: how many times the picture was enlarged.
+fn one(bmp: &SoftwareBitmap, lang: &Language, k: f32) -> Result<Lines> {
     let found = OcrEngine::TryCreateFromLanguage(lang)?.RecognizeAsync(bmp)?.join()?;
-    let lines: Result<Vec<String>> = found.Lines()?.into_iter().map(|l| Ok(l.Text()?.to_string_lossy())).collect();
-    Ok(lines?.join("\n"))
+    let word = |w: OcrWord| {
+        let b = w.BoundingRect()?;
+        let r = R::new((b.X / k).floor() as i32, (b.Y / k).floor() as i32, ((b.X + b.Width) / k).ceil() as i32, ((b.Y + b.Height) / k).ceil() as i32);
+        Ok(Word { text: w.Text()?.to_string_lossy(), r })
+    };
+    found.Lines()?.into_iter().map(|l| l.Words()?.into_iter().map(word).collect()).collect()
 }
 
 /// The recogniser is made for scans: letters of a screen are small for it, twice as big is better.

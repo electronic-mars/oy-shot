@@ -4,6 +4,8 @@ use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::System::LibraryLoader::*;
 use windows::Win32::System::Memory::*;
 use windows::Win32::System::Threading::*;
+use windows::Win32::UI::Controls::MARGINS;
+use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::*;
@@ -19,6 +21,20 @@ pub fn me() -> HINSTANCE {
 /// The program's sign at the size asked for.
 pub fn icon(px: i32) -> HICON {
     unsafe { HICON(LoadImageW(Some(me()), PCWSTR(1 as _), IMAGE_ICON, px, px, LR_DEFAULTCOLOR).unwrap().0) }
+}
+
+/// The sign for the tray, at the size the taskbar's own monitor needs.
+pub fn tray_icon(mono: bool) -> HICON {
+    let id = match (mono, crate::settings::light_taskbar()) {
+        (false, _) => 2,
+        (true, false) => 3,
+        (true, true) => 4,
+    };
+    unsafe {
+        let dpi = FindWindowW(w!("Shell_TrayWnd"), None).map_or_else(|_| GetDpiForSystem(), |bar| GetDpiForWindow(bar));
+        let px = GetSystemMetricsForDpi(SM_CXSMICON, dpi);
+        HICON(LoadImageW(Some(me()), PCWSTR(id as _), IMAGE_ICON, px, px, LR_DEFAULTCOLOR).unwrap().0)
+    }
 }
 
 /// A window of a class of its own; the class is made at the first call.
@@ -38,6 +54,19 @@ pub fn make(class: PCWSTR, proc: Proc, title: &str, ex: WINDOW_EX_STYLE, style: 
         }
         CreateWindowExW(ex, class, &HSTRING::from(title), style, r.l, r.t, r.w(), r.h(), None, None, Some(me()), None).unwrap()
     }
+}
+
+/// Dark, round, with Windows' frosted glass behind all of it; false: this Windows has no such
+/// glass, and the ground must be solid.
+pub fn glass(h: HWND) -> bool {
+    dwm(h, DWMWA_USE_IMMERSIVE_DARK_MODE, TRUE);
+    dwm(h, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND);
+    let there = dwm(h, DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_TRANSIENTWINDOW);
+    if there {
+        // under the whole window, not under its title alone
+        unsafe { _ = DwmExtendFrameIntoClientArea(h, &MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 }) };
+    }
+    there
 }
 
 /// Whether this Windows knows how.

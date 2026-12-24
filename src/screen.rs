@@ -13,7 +13,7 @@ use windows::core::*;
 use crate::capture::Shot;
 use crate::gfx::{Canvas, R};
 use crate::lang::t;
-use crate::overlay::{Act, Id, Overlay, hex};
+use crate::overlay::{Act, Overlay, hex};
 use crate::{app, output, pin, toast, win};
 
 thread_local! {
@@ -21,6 +21,9 @@ thread_local! {
     /// A dialog of ours is over the overlay: losing the focus to it is no reason to close.
     static DIALOG: Cell<bool> = const { Cell::new(false) };
     static TICKING: Cell<bool> = const { Cell::new(false) };
+    static HERE: Cell<HWND> = const { Cell::new(HWND(std::ptr::null_mut())) };
+    /// How many times the text was asked for.
+    static ASKED: Cell<usize> = const { Cell::new(0) };
 }
 
 fn with<T>(f: impl FnOnce(&mut Overlay) -> T) -> Option<T> {
@@ -36,7 +39,8 @@ pub fn show(shot: Shot) -> Result<HWND> {
     let view = Canvas::new(&a.g(), shot.w, shot.h)?;
     let place = R::new(shot.x, shot.y, shot.x + shot.w, shot.y + shot.h);
     let (x, y) = win::pointer();
-    let mut o = Overlay::new(a.g(), shot, view, (x - place.l, y - place.t), a.last.get());
+    let (lens, guess) = (a.set.borrow().loupe, a.set.borrow().windows);
+    let mut o = Overlay::new(a.g(), shot, view, (x - place.l, y - place.t), a.last.get(), lens, guess);
     (o.ink, o.size) = (a.ink.get(), a.size.get());
     let mut moves = TRUE;
     unsafe {
@@ -53,6 +57,7 @@ pub fn show(shot: Shot) -> Result<HWND> {
         o.view.blit(dc, &R::new(0, 0, place.w(), place.h()));
         ReleaseDC(Some(h), dc);
         OPEN.set(Some(o));
+        HERE.set(h);
         win::dwm(h, DWMWA_CLOAK, FALSE);
         win::front(h);
         after(h);
@@ -138,17 +143,33 @@ fn act(h: HWND, a: Act) {
         }
         Act::Ocr => {
             if let Some(pic) = picture() {
-                close(h);
-                crate::read_text(pic);
+                ASKED.set(ASKED.get() + 1);
+                crate::read_text(ASKED.get(), pic);
+                with(|o| o.read_begin());
+                after(h);
             }
         }
+        Act::Words | Act::Table => {
+            let text = with(|o| if a == Act::Table { o.table().unwrap_or_default().to_string() } else { o.words() }).unwrap_or_default();
+            if text.is_empty() {
+                return;
+            }
+            match output::copy_text(app().main, &text) {
+                Ok(()) => {
+                    close(h);
+                    toast::text(&text);
+                }
+                Err(e) => toast::fail(t("Не вдалося скопіювати", "Could not copy"), &e.message()),
+            }
+        }
+        Act::TextMenu => text_menu(h),
         Act::Share => {
-            if let Some(pic) = picture() {
+            let at = with(|o| o.sel.map(|s| (s.l + o.shot.x, s.t + o.shot.y))).flatten();
+            if let (Some(pic), Some((x, y))) = (picture(), at) {
                 close(h);
-                crate::share::show(pic);
+                crate::share::show(pic, x, y);
             }
         }
-        Act::More => more(h),
         Act::Paste => {
             let text = output::clipboard_text(h).unwrap_or_default();
             with(|o| text.chars().for_each(|c| o.letter(c)));
@@ -168,30 +189,51 @@ fn act(h: HWND, a: Act) {
     }
 }
 
-/// The menu under the three dots; each line does what its keys do.
-fn more(h: HWND) {
-    let Some(Some(key)) = with(|o| o.key_rect(Id::Do(Act::More)).map(|r| r.shift(o.shot.x, o.shot.y))) else { return };
-    let (redo, picked) = with(|o| (o.can_redo(), o.picked.is_some())).unwrap();
-    unsafe {
-        let menu = CreatePopupMenu().unwrap();
-        for (id, name, on) in [
-            (1, t("Повернути\tCtrl+Y", "Redo\tCtrl+Y"), redo),
-            (2, t("Видалити вибране\tDelete", "Delete the chosen\tDelete"), picked),
-            (3, t("Зберегти як…\tCtrl+Shift+S", "Save as…\tCtrl+Shift+S"), true),
-        ] {
-            _ = AppendMenuW(menu, if on { MF_STRING } else { MF_GRAYED }, id, &HSTRING::from(name));
-        }
-        let id = TrackPopupMenu(menu, TPM_RETURNCMD, key.l, key.b + key.h() / 4, None, h, None);
-        _ = DestroyMenu(menu);
-        // the click that closed the menu is not one on the picture
-        _ = PeekMessageW(&mut MSG::default(), Some(h), WM_LBUTTONDOWN, WM_LBUTTONDOWN, PM_REMOVE);
-        with(|o| match id.0 {
-            1 => _ = o.key(VK_Y.0, true, false),
-            2 => _ = o.key(VK_DELETE.0, false, false),
-            3 => _ = o.key(VK_S.0, true, true),
-            _ => {}
-        });
+/// Windows has read the area; the answer to an older asking is thrown away.
+pub fn was_read(asked: usize, found: Result<crate::ocr::Lines>) {
+    if asked != ASKED.get() || with(|o| o.waits()) != Some(true) {
+        return;
     }
+    match found {
+        Ok(lines) => _ = with(|o| o.read_done(lines)),
+        Err(e) => {
+            with(|o| o.back());
+            toast::fail(t("Текст не прочитано", "The text was not read"), &e.message());
+        }
+    }
+    after(HERE.get());
+}
+
+/// The menu of the right button over the words; each line does what its keys do.
+fn text_menu(h: HWND) {
+    use crate::menu::{Line, choose};
+    let Some((words, table, hide)) = with(|o| (!o.words().is_empty(), o.table().is_some(), o.can_hide())) else { return };
+    let chosen = with(|o| o.has_chosen()) == Some(true);
+    let line = |id, sign, name, keys, on: bool| Line { off: !on, ..Line::new(id, sign, name, keys) };
+    let copy = if chosen { t("Копіювати виділене", "Copy selected") } else { t("Копіювати весь текст", "Copy all the text") };
+    let blur = if chosen { t("Приховати виділене", "Hide selected") } else { t("Приховати контакти", "Hide contacts") };
+    let lines = vec![
+        line(1, "copy", copy, "Ctrl+C", words),
+        line(2, "table", t("Копіювати як таблицю", "Copy as a table"), "", table),
+        line(3, "all", t("Виділити все", "Select all"), "Ctrl+A", words),
+        Line::default(),
+        line(4, "hide", blur, "Ctrl+R", hide),
+        Line::default(),
+        line(5, "pen", t("Назад до малювання", "Back to drawing"), "Esc", true),
+    ];
+    let (x, y) = win::pointer();
+    DIALOG.set(true);
+    let id = choose(h, lines, R::new(x, y, x, y));
+    DIALOG.set(false);
+    win::front(h);
+    with(|o| match id {
+        Some(1) => o.acts.push(Act::Words),
+        Some(2) => o.acts.push(Act::Table),
+        Some(3) => _ = o.key(VK_A.0, true, false),
+        Some(4) => _ = o.key(VK_R.0, true, false),
+        Some(5) => _ = o.key(VK_T.0, true, false),
+        _ => {}
+    });
     after(h);
 }
 
@@ -240,7 +282,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
                 _ = ReleaseCapture();
                 with(|o| o.mouse_up(x, y));
             }
-            WM_RBUTTONUP => _ = with(|o| o.back()),
+            WM_RBUTTONUP => _ = with(|o| o.right()),
             WM_MOUSEWHEEL => _ = with(|o| o.wheel((w.0 >> 16) as i16 > 0)),
             WM_KEYDOWN | WM_SYSKEYDOWN => {
                 let taken = with(|o| o.key(w.0 as u16, ctrl, shift)).unwrap_or(true);

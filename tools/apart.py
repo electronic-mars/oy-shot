@@ -111,6 +111,13 @@ def click(h, x, y):
     drag(h, (x, y), (x, y))
 
 
+def press(h, *keys):
+    time.sleep(0.15)
+    for v in keys:
+        post(h, KEY, v)
+    time.sleep(0.05)
+
+
 def station():
     """This script moves to a window station of its own; what it starts there stays there."""
     # a key held on the real keyboard at the start would stay held there for good
@@ -167,7 +174,7 @@ def trial(exe, si, pi):
 
     time.sleep(1.7)
     print("     after one picture:", memory(pi.pid), objects(pi.pid))
-    key = lambda n: (ax + 605 - n, ay + 400 + 73)  # keys of the bar, from its right end
+    key = lambda n: (ax + 625 - n, ay + 400 + 73)  # keys of the bar, from its right end
     h, ms = shoot(m)
     drag(h, (ax, ay), (ax + 599, ay + 399)); click(h, *key(168))
     f = until(lambda: glob.glob(HOME + "/shots/*.png"))
@@ -177,7 +184,7 @@ def trial(exe, si, pi):
 
     h, ms = shoot(m)
     check("the notice is gone from the next picture", not find("OYShot.Toast"))
-    drag(h, (ax, ay), (ax + 599, ay + 399)); click(h, *key(140))
+    drag(h, (ax, ay), (ax + 599, ay + 399)); click(h, *key(112))
     p = until(lambda: find("OYShot.Pin"))
     check("a pinned picture stands where it was taken", bool(p) and rect(p) == (ax + x0, ay + y0, ax + x0 + 600, ay + y0 + 400))
     post(p, 0x20A, 120 << 16, xy(ax + x0 + 300, ay + y0 + 200)); time.sleep(0.2)
@@ -187,23 +194,30 @@ def trial(exe, si, pi):
     post(p, KEY, 0x1B)
     check("Esc closed it", bool(until(lambda: not find("OYShot.Pin"))))
 
-    h, ms = shoot(m)
-    drag(h, (ax, ay), (ax + 599, ay + 399)); click(h, *key(112))
-    check("reading answers", bool(until(lambda: find("OYShot.Toast"), 6)))
-    words = text()
-    check(f"the words are in the clipboard: {words[:40]!r}", "звичайним текстом" in words)
+    # the words: read, copied by the key of their bar, then from the menu of the right button
+    for how in ("bar", "menu"):
+        h, ms = shoot(m)
+        drag(h, (ax, ay), (ax + 599, ay + 399)); click(h, *key(84))
+        time.sleep(1.5)
+        check("reading leaves the picture on the screen", bool(find("OYShot.Overlay")))
+        if how == "bar":
+            click(h, ax + 300 - 180, ay + 400 + 29)
+        else:
+            post(h, 0x205, 0, xy(ax + 300, ay + 200))
+            q = until(lambda: find("OYShot.Menu"))
+            check("the right button opened the menu of the words", bool(q))
+            press(q, 0x28, 0x0D)
+        check("the words were copied", bool(until(lambda: not find("OYShot.Overlay"))) and bool(until(lambda: find("OYShot.Toast"))))
+        words = text()
+        check(f"they are in the clipboard, by the {how}: {words[:40]!r}", "звичайним текстом" in words)
+        time.sleep(0.5)
 
-
-    # the arrow is taken back by its key and brought again from the menu under the dots
+    # the arrow is taken back by one key of the bar and brought again by the other
     h, ms = shoot(m)
     drag(h, (ax, ay), (ax + 599, ay + 399))
-    post(h, KEY, ord("A")); drag(h, (ax + 50, ay + 50), (ax + 300, ay + 200)); click(h, *key(45))
+    post(h, KEY, ord("A")); drag(h, (ax + 50, ay + 50), (ax + 300, ay + 200))
+    click(h, *key(334))
     post(h, KEY, ord("V")); click(h, *key(306))
-    menu = until(lambda: find("#32768"))
-    check("the dots opened a menu", bool(menu))
-    time.sleep(0.2)
-    post(h, KEY, 0x28); post(h, KEY, 0x0D)
-    check("the menu closed", bool(until(lambda: not find("#32768"))))
     time.sleep(0.2)
     post(h, KEY, 0x0D)
     until(lambda: not find("OYShot.Overlay"))
@@ -214,12 +228,8 @@ def trial(exe, si, pi):
         blue = sum(p == (0x0A, 0x64, 0xD8) for p in Image.open(io.BytesIO(c[0])).convert("RGB").get_flattened_data())
         check(f"the arrow came back: {blue} pixels of its colour", blue > 300)
 
-    # the last line of the menu asks for a name
     h, ms = shoot(m)
-    drag(h, (ax, ay), (ax + 599, ay + 399)); click(h, *key(306))
-    until(lambda: find("#32768"))
-    time.sleep(0.2)
-    post(h, KEY, 0x26); post(h, KEY, 0x0D)
+    drag(h, (ax, ay), (ax + 599, ay + 399)); click(h, *key(140))
     ask = until(lambda: find("#32770"))
     check("Save as asked for a name", bool(ask))
     if ask:
@@ -242,24 +252,32 @@ def trial(exe, si, pi):
     check("a second start opened the settings of the first", bool(s))
     check("and left", k.WaitForSingleObject(ctypes.c_void_p(pi2.p), 3000) == 0)
     if s:
-        # keys, Snipping Tool, folder, PNG, JPEG, pointer, notice, autostart, two languages, updates, the key beside the version, the cross
-        for _ in range(6):
-            post(s, KEY, 0x09)
-        post(s, KEY, 0x20)
-        check("Tab and Space chose JPEG", bool(until(lambda: "jpeg=1" in open(HOME + "/settings.ini", encoding="utf-8").read())))
-        run = lambda: subprocess.run(["reg", "query", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", "OYShot"], capture_output=True, text=True).stdout
-        was = run()
-        for _ in range(3):
-            post(s, KEY, 0x09)
-        post(s, KEY, 0x20)
-        turned = until(lambda: run() != was and (run() or " "))
-        check("the switch turned autostart over: " + (turned or "").strip().split("REG_SZ")[-1].strip(), bool(turned))
-        post(s, KEY, 0x20)
-        check("and back", bool(until(lambda: run() == was)))
-        for _ in range(6):
-            post(s, KEY, 0x09)  # round to the first key
-        post(s, KEY, 0x20); post(s, KEY, 0x77)
-        check("a new key was caught", bool(until(lambda: "area=0+119" in open(HOME + "/settings.ini", encoding="utf-8").read())))
+        # five pages, "Take a picture", then what the page holds
+        TAB, BACK, SPACE = 0x09, 0x26, 0x20
+        ini = lambda: open(HOME + "/settings.ini", encoding="utf-8").read()
+        press(s, *[TAB] * 3, SPACE, *[TAB] * 7, SPACE)
+        check("Files: JPEG chosen by the keyboard", bool(until(lambda: "jpeg=1" in ini())))
+        press(s, *[BACK] * 6, SPACE, *[TAB] * 3)
+        run = lambda: subprocess.run(["reg", "query", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", "OYShot"], capture_output=True, text=True).stdout.strip()
+        if run():
+            print("     autostart is on for the installed copy and was left alone")
+        else:
+            press(s, SPACE)
+            turned = until(run)
+            check("General: the switch turned autostart on: " + (turned or "").split("REG_SZ")[-1].strip(), bool(turned))
+            press(s, SPACE)
+            check("and off", bool(until(lambda: not run())))
+        press(s, TAB, SPACE)
+        q = until(lambda: find("OYShot.Menu"))
+        check("the languages opened as a list", bool(q))
+        press(q, 0x28, 0x0D)
+        check("another language was chosen", bool(until(lambda: "language=en" in ini())) and bool(until(lambda: not find("OYShot.Menu"))))
+        press(s, TAB, TAB, SPACE)
+        check("the tray icon is black and white", bool(until(lambda: "mono=1" in ini())))
+        press(s, *[BACK] * 8, SPACE, *[TAB] * 5, SPACE, TAB, SPACE)
+        check("Picture: the magnifier and the light of windows are off", bool(until(lambda: "loupe=0" in ini() and "windows=0" in ini())))
+        press(s, *[BACK] * 7, SPACE, *[TAB] * 6, SPACE, 0x77)
+        check("Keys: a new key was caught", bool(until(lambda: "area=0+119" in ini())))
         post(s, KEY, 0x1B)
         check("Esc closed the settings", bool(until(lambda: not find("OYShot.Panel"))))
         s, _ = settings()
@@ -272,6 +290,29 @@ def trial(exe, si, pi):
         s, _ = settings()
         post(s, 0x104, 0x73, 1 << 29)
         check("Alt+F4 closes it", bool(until(lambda: not find("OYShot.Panel"))))
+
+    # the tray's menu; its sixth line is the settings
+    post(m, 0x8001, 0, 0x7B)
+    q = until(lambda: find("OYShot.Menu"))
+    check("the tray opened its menu", bool(q))
+    press(q, 0x1B)
+    check("Esc closed it", bool(until(lambda: not find("OYShot.Menu"))))
+    post(m, 0x8001, 0, 0x7B)
+    q = until(lambda: find("OYShot.Menu"))
+    press(q, *[0x28] * 5, 0x0D)
+    s = until(lambda: find("OYShot.Panel"))
+    check("its line opened the settings", bool(s))
+    post(s, KEY, 0x1B)
+    until(lambda: not find("OYShot.Panel"))
+
+    # nothing lights up and nothing is guessed: a click alone takes no window
+    h, ms = shoot(m)
+    click(h, ax, ay)
+    post(h, KEY, ord("C"))
+    time.sleep(0.3)
+    check("without the light a click takes nothing, without the magnifier C copies nothing", bool(find("OYShot.Overlay")) and not text().startswith("#"))
+    post(h, KEY, 0x1B)
+    check("and Esc closes at once", bool(until(lambda: not find("OYShot.Overlay"))))
 
     post(m, 0x312, 2)
     j = until(lambda: glob.glob(HOME + "/shots/*.jpg"))

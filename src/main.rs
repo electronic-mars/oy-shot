@@ -4,6 +4,7 @@ mod capture;
 mod gfx;
 mod icons;
 mod lang;
+mod menu;
 mod notes;
 mod ocr;
 mod output;
@@ -79,6 +80,7 @@ pub const M_UPDATE: u32 = WM_APP + 5;
 const T_SHOOT: usize = 1;
 pub const T_TRIM: usize = 2;
 pub const T_LOOK: usize = 3;
+pub const T_SHARE: usize = 4;
 
 fn main() {
     unsafe {
@@ -109,10 +111,10 @@ fn main() {
             }
             return;
         }
-        dark_menus();
+        dark_windows();
         let file = home.join("settings.ini");
         let (set, first) = Settings::load(&file);
-        lang::set(set.ukrainian);
+        lang::set(&set.language);
         let main = win::make(w!("OYShot.Main"), proc, "OY Shot", WS_EX_TOOLWINDOW, WS_POPUP, R::default());
         let a = App {
             main,
@@ -183,9 +185,9 @@ fn unregister() {
     }
 }
 
-/// The tray's and the pins' menus follow Windows' dark theme. There is no declared call for it;
+/// The windows of Windows itself, such as Save as, follow its dark theme. There is no declared call for it;
 /// this one is what Explorer itself uses since Windows 10 1903.
-fn dark_menus() {
+fn dark_windows() {
     unsafe {
         if let Ok(theme) = LoadLibraryW(w!("uxtheme.dll"))
             && let Some(set_mode) = GetProcAddress(theme, PCSTR(135 as _))
@@ -223,7 +225,7 @@ pub fn tray(on: bool) {
         }
         n.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP | NIF_SHOWTIP;
         n.uCallbackMessage = M_TRAY;
-        n.hIcon = win::icon(GetSystemMetrics(SM_CXSMICON));
+        n.hIcon = win::tray_icon(app().set.borrow().mono);
         let mut tip = format!("OY Shot: {}", settings::key_name(app().set.borrow().area));
         if let State::Available(v) = update::state() {
             tip += &format!("\n{} {v}", t("Вийшла версія", "New version:"));
@@ -242,49 +244,47 @@ pub fn tray(on: bool) {
 }
 
 fn menu() {
-    unsafe {
-        let set = app().set.borrow().clone();
-        let menu = CreatePopupMenu().unwrap();
-        let add = |id: usize, name: &str, key: Option<settings::Hotkey>| {
-            let name = match key {
-                Some(k) if k.vk != 0 => format!("{name}\t{}", settings::key_name(k)),
-                _ => name.into(),
-            };
-            _ = AppendMenuW(menu, if id == 0 { MF_SEPARATOR } else { MF_STRING }, id, &HSTRING::from(name));
-        };
-        add(1, t("Знімок області", "Area"), Some(set.area));
-        add(2, t("Знімок через 3 секунди", "Area in 3 seconds"), None);
-        add(3, t("Весь екран у файл", "Whole screen to a file"), Some(set.full));
-        add(0, "", None);
-        add(4, t("Відкрити папку", "Open the folder"), None);
-        add(5, t("Налаштування", "Settings"), None);
-        add(0, "", None);
-        if let State::Available(v) = update::state() {
-            add(7, &format!("{} {v}", t("Оновити й перезапустити:", "Update and restart:")), None);
+    use menu::Line;
+    let set = app().set.borrow().clone();
+    let key = |k: settings::Hotkey| if k.vk == 0 { String::new() } else { settings::key_name(k) };
+    let mut lines = vec![
+        Line::new(0, "", "OY Shot", update::VERSION),
+        Line::new(1, "area", t("Знімок області", "Area"), &key(set.area)),
+        Line::new(2, "timer", t("Область через 3 секунди", "Area in 3 seconds"), ""),
+        Line::new(3, "monitor", t("Весь екран у файл", "Whole screen to a file"), &key(set.full)),
+        Line::default(),
+        Line::new(4, "folder", t("Папка зі знімками", "Folder with the pictures"), ""),
+        Line::new(5, "gear", t("Налаштування", "Settings"), ""),
+        Line::default(),
+    ];
+    match update::state() {
+        State::Available(v) => lines.push(Line { main: true, ..Line::new(7, "update", &format!("{} {v}", t("Оновити до", "Update to")), "") }),
+        State::Loading(part) => lines.push(Line { off: true, bar: Some(part), ..Line::new(7, "update", t("Завантажую оновлення", "Downloading the update"), &format!("{part} %")) }),
+        _ => {}
+    }
+    lines.push(Line::new(6, "power", t("Вийти", "Exit"), ""));
+    let (x, y) = win::pointer();
+    let Some(id) = menu::choose(app().main, lines, R::new(x, y, x, y)) else { return };
+    match id {
+        1 => shoot_in(200),
+        2 => shoot_in(3000),
+        3 => {
+            std::thread::sleep(std::time::Duration::from_millis(200)); // the menu is off the screen
+            whole();
         }
-        add(6, t("Вихід", "Exit"), None);
-        _ = SetMenuDefaultItem(menu, 1, 0);
-        let (x, y) = win::pointer();
-        win::front(app().main); // or the menu would not close by a click elsewhere
-        let id = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, x, y, None, app().main, None);
-        _ = DestroyMenu(menu);
-        match id.0 {
-            1 => shoot_in(250),
-            2 => shoot_in(3000),
-            3 => {
-                std::thread::sleep(std::time::Duration::from_millis(250)); // the menu fades out
-                whole();
-            }
-            4 => _ = ShellExecuteW(None, w!("open"), &HSTRING::from(set.folder.as_os_str()), None, None, SW_SHOWNORMAL),
-            5 => panel::show(),
-            6 => PostQuitMessage(0),
-            7 => {
-                panel::show(); // it tells how the update goes
-                update::install();
-            }
-            _ => {}
+        4 => open(&set.folder),
+        5 => panel::show(),
+        6 => unsafe { PostQuitMessage(0) },
+        _ => {
+            panel::about(); // it tells how the update goes
+            update::install();
         }
     }
+}
+
+/// A folder in Explorer, a page in the browser.
+pub fn open(what: impl AsRef<std::ffi::OsStr>) {
+    unsafe { _ = ShellExecuteW(None, w!("open"), &HSTRING::from(what.as_ref()), None, None, SW_SHOWNORMAL) };
 }
 
 pub fn shoot_in(ms: u32) {
@@ -336,7 +336,8 @@ fn aside<T>(msg: u32, work: impl FnOnce() -> T + Send + 'static) {
 
 /// With the small picture of a written file, or the whole one that was not.
 type Saved = (PathBuf, std::io::Result<()>, Pic);
-type Read = Result<String>;
+/// With the number of the asking: the area it was asked for may be gone.
+type Read = (usize, Result<ocr::Lines>);
 
 pub fn save(pic: Pic, to: PathBuf) {
     aside::<Saved>(M_SAVED, move || {
@@ -347,8 +348,8 @@ pub fn save(pic: Pic, to: PathBuf) {
     });
 }
 
-pub fn read_text(pic: Pic) {
-    aside::<Read>(M_TEXT, move || ocr::read(&pic));
+pub fn read_text(asked: usize, pic: Pic) {
+    aside::<Read>(M_TEXT, move || (asked, ocr::read(&pic)));
 }
 
 unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -371,6 +372,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
                 _ = KillTimer(Some(h), w.0);
                 match w.0 {
                     T_SHOOT => shoot(),
+                    T_SHARE => share::look(),
                     T_LOOK => {
                         SetTimer(Some(h), T_LOOK, update::DAY, None);
                         if app().set.borrow().updates {
@@ -394,14 +396,13 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
                     },
                 }
             }
-            M_TEXT => match *Box::from_raw(l.0 as *mut Read) {
-                Ok(s) if s.trim().is_empty() => toast::fail(t("Текст не знайдено", "No text found"), t("Виділіть область із більшими літерами", "Choose an area with larger letters")),
-                Ok(s) => match output::copy_text(h, &s) {
-                    Ok(()) => toast::text(&s),
-                    Err(e) => toast::fail(t("Не вдалося скопіювати", "Could not copy"), &e.message()),
-                },
-                Err(e) => toast::fail(t("Текст не прочитано", "The text was not read"), &e.message()),
-            },
+            M_TEXT => {
+                let (asked, found) = *Box::from_raw(l.0 as *mut Read);
+                screen::was_read(asked, found);
+            }
+            // the taskbar became light or dark, or moved to a monitor of another scale
+            WM_SETTINGCHANGE if l.0 != 0 && PCWSTR(l.0 as _).to_hstring() == "ImmersiveColorSet" => tray(true),
+            WM_DISPLAYCHANGE => tray(true),
             // Explorer started anew: its tray is empty
             m if m == RegisterWindowMessageW(w!("TaskbarCreated")) => tray(true),
             _ => return DefWindowProcW(h, msg, w, l),

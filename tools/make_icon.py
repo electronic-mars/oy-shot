@@ -1,11 +1,15 @@
-"""Draws assets/oyshot.ico: a teal camera with selection corners. Each size is drawn on its own, edges on whole pixels."""
+"""Draws assets/oyshot.ico: a teal camera with selection corners, and the simpler signs of the tray, where the corners
+would only blur: a camera with the ring of its lens, in teal, white and black. Each size is drawn on its own, edges on
+whole pixels."""
 import math
 from pathlib import Path
 from PIL import Image, ImageDraw
 
 SIZES = [16, 20, 24, 32, 40, 48, 64, 128, 256]
+TRAY = [16, 20, 24, 28, 32, 36, 40, 48]                 # Windows at 100 to 300 %
 OUT = Path(__file__).resolve().parent.parent / "assets"
 TEAL, DEEP, WHITE = "#3FA6AD", "#1F6B73", "#F3F3F3"
+BRIGHT = "#4DBEC6"                                      # on a black taskbar the teal of the icon is dim
 
 
 def rounded(points):
@@ -68,9 +72,43 @@ def icon(n):
     return img.reduce(k)
 
 
+def tray(n, body, lens):
+    k = 16
+    shape, eye = (Image.new("L", (n * k, n * k)) for _ in range(2))
+    d = ImageDraw.Draw(shape)
+
+    def px(v):
+        return round(v * n)
+
+    def box(x0, y0, x1, y1, r):
+        d.rounded_rectangle((x0 * k, y0 * k, x1 * k - 1, y1 * k - 1), r * k, fill=255)
+
+    def disc(draw, r, v):
+        draw.ellipse(((n / 2 - r) * k, (y - r) * k, (n / 2 + r) * k - 1, (y + r) * k - 1), fill=v)
+
+    side, top, low, hump = px(.05), px(.25), n - px(.125), (n - px(.36) // 2 * 2) // 2
+    y, r = (top + low) / 2, round(.47 * n) / 2
+    box(hump, px(.1), n - hump, top + px(.2), px(.09))
+    box(side, top, n - side, low, px(.15))
+    disc(d, r, 0)
+    disc(ImageDraw.Draw(eye), r - max(1.5, .095 * n), 255)
+    img = Image.new("RGBA", (n, n), body)
+    img.putalpha(shape.reduce(k))
+    spot = Image.new("RGBA", (n, n), lens)
+    spot.putalpha(eye.reduce(k))
+    img.alpha_composite(spot)
+    return img
+
+
+def save(name, frames):
+    frames[-1].save(OUT / name, append_images=frames[:-1], sizes=[f.size for f in frames])
+
+
 if __name__ == "__main__":
+    for name, body, lens in (("tray", BRIGHT, "#FFFFFF"), ("tray-white", "#FFFFFF", "#FFFFFF"), ("tray-black", "#1A1A1A", "#1A1A1A")):
+        save(name + ".ico", [tray(n, body, lens) for n in TRAY])
     frames = [icon(n) for n in SIZES]
-    frames[-1].save(OUT / "oyshot.ico", append_images=frames[:-1], sizes=[(n, n) for n in SIZES])
+    save("oyshot.ico", frames)
     sheet = Image.new("RGBA", (sum(SIZES) + 10 * len(SIZES), 270), (120, 120, 120, 255))
     x = 5
     for f in frames:

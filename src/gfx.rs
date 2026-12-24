@@ -12,6 +12,7 @@ use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::System::Com::*;
+use windows::Win32::UI::WindowsAndMessaging::DestroyIcon;
 use windows::core::*;
 use windows_numerics::{Matrix3x2, Vector2};
 
@@ -90,8 +91,15 @@ pub mod ink {
     pub const BG: u32 = 0xFF141820;
     pub const CARD: u32 = 0xD91C1F24;
     pub const LINE_HI: u32 = 0x2EFFFFFF;
+    /// The colour of the glass, 72 % of it, over what Windows shows from behind.
+    pub const VEIL: u32 = 0xB80E1117;
+    /// A card lies lower than the glass around it.
+    pub const DEEP: u32 = 0x38000000;
+    pub const HAIR: u32 = 0x1AFFFFFF;
     pub const TX: u32 = 0xFFF3F3F3;
     pub const TX2: u32 = 0xFFD0D0D0;
+    /// Explanations under the names.
+    pub const TX3: u32 = 0xFFAEB4BC;
     pub const OFF: u32 = 0x59F3F3F3;
     /// What lies on the glass: a key, a key under the mouse, a tool in use.
     pub const CHIP: u32 = 0x17FFFFFF;
@@ -175,6 +183,16 @@ impl Gfx {
     pub fn layout(&self, text: &str, px: f32, bold: bool) -> IDWriteTextLayout {
         let s: Vec<u16> = text.encode_utf16().collect();
         unsafe { self.dw.CreateTextLayout(&s, &self.format(px, bold), 1e5, 1e5).unwrap() }
+    }
+
+    /// The text in as many lines as the width asks for.
+    pub fn wrapped(&self, text: &str, px: f32, w: f32) -> IDWriteTextLayout {
+        let l = self.layout(text, px, false);
+        unsafe {
+            l.SetMaxWidth(w).unwrap();
+            l.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP).unwrap();
+        }
+        l
     }
 
     /// Width and height of a line of text.
@@ -336,6 +354,23 @@ impl Canvas {
             // never thinner than a pixel on the screen
             self.rt.DrawGeometry(&g.icon(name), self.brush(argb), 1.6f32.max(1.0 / k), &g.round);
             self.rt.SetTransform(&old);
+        }
+    }
+
+    /// The program's own sign, `size` pixels wide.
+    pub fn logo(&self, g: &Gfx, x: f32, y: f32, size: i32) {
+        unsafe {
+            // up to 48 each size has a drawing of its own
+            let icon = crate::win::icon(if size <= 48 { size } else { 256 });
+            let whole = g.wic.CreateBitmapFromHICON(icon).unwrap();
+            _ = DestroyIcon(icon);
+            let small = g.wic.CreateBitmapScaler().unwrap();
+            small.Initialize(&whole, size as u32, size as u32, WICBitmapInterpolationModeFant).unwrap();
+            let ready = g.wic.CreateFormatConverter().unwrap();
+            ready.Initialize(&small, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom).unwrap();
+            let bmp = self.rt.CreateBitmapFromWicBitmap(&ready, None).unwrap();
+            let (x, y) = (x.round(), y.round());
+            self.rt.DrawBitmap(&bmp, Some(&rf(x, y, x + size as f32, y + size as f32)), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
         }
     }
 

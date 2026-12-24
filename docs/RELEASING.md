@@ -5,7 +5,7 @@ Releases are built on GitHub, not on a developer's machine: pushing a version ta
 1. Pick the number by [Semantic Versioning](https://semver.org/): a fix raises the last number, a feature the middle one, a break the first.
 2. Set it in `Cargo.toml` and build once, so that `Cargo.lock` follows. The exe, the installer and the build read it from there; the build refuses a tag that says otherwise.
 3. In `CHANGELOG.md`, move what is under «Unreleased» into a new section `## [X.Y.Z] - date`. That section becomes the text of the release page.
-4. Run the checks, all three without anything on the screen:
+4. Run the checks, all three without anything on the screen. The last two share one hidden desktop, so run them one after the other:
    - `OYShot.exe --selftest out/self`: drawing, tools, files, reading text;
    - `python tools/apart.py target/release/OYShot.exe`: the whole program with its windows, on a desktop of its own;
    - `python tools/update_trial.py`: an installed copy updates itself, with a release page on this computer.
@@ -13,7 +13,7 @@ Releases are built on GitHub, not on a developer's machine: pushing a version ta
 
 The tag starts `.github/workflows/release.yml` on a clean Windows machine. It builds the program and the installer, runs the self-test, signs the installer and publishes the release with two files: `OYShot-X.Y.Z-setup.exe` and `latest.json`. Every push to a branch runs the same build without publishing, so a broken build shows up before a tag does.
 
-Installed copies ask for `latest.json` once a day, tell of a newer version once, and install it with Update and restart in the settings or in the tray's menu.
+Installed copies ask for `latest.json` once a day, tell of a newer version once, and install it with Update in the settings or in the tray's menu.
 
 ## The release key
 

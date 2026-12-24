@@ -1,6 +1,8 @@
 //! The frozen screen: choose an area, draw on it, send it off. Knows nothing of windows and
 //! messages: it takes the mouse and the keys as plain calls, says what to repaint in `dirty` and
 //! what to do in `acts`. The self-test drives it by the same calls.
+pub mod text;
+
 use std::rc::Rc;
 use std::time::Instant;
 
@@ -15,6 +17,7 @@ use crate::gfx::{Canvas, Gfx, R, ink, rf, size_of};
 use crate::lang::t;
 use crate::output::Pic;
 use crate::notes::{INKS, Note, P, Tool, blurred, straight};
+use text::{Place, Text};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Act {
@@ -24,8 +27,10 @@ pub enum Act {
     Pin,
     Ocr,
     Share,
-    /// The menu of what has no key of its own on the bar.
-    More,
+    /// The words found in the area: those chosen or all, the same as a table, their menu.
+    Words,
+    Table,
+    TextMenu,
     Close,
     /// The clipboard's text into the text being typed.
     Paste,
@@ -42,6 +47,10 @@ pub enum Id {
     Undo,
     Redo,
     Trash,
+    /// A blur over the chosen words, or over addresses and telephones.
+    Hide,
+    /// From the words to the drawing.
+    Back,
     Do(Act),
 }
 
@@ -58,6 +67,7 @@ enum Drag {
     Grip(usize),
     Button(Id),
     Bar { x: i32, y: i32 },
+    Words { x: i32, y: i32, from: Place, moved: bool },
 }
 
 struct Bar {
@@ -77,7 +87,7 @@ struct Marks {
     label: R,
     size: (i32, i32),
     bar: R,
-    bar_state: (Option<Id>, Option<Id>, Tool, Tool, usize, usize, bool),
+    bar_state: (Option<Id>, Option<Id>, Tool, Tool, usize, usize, bool, bool, usize),
     loupe: R,
     mouse: (i32, i32),
     hint: R,
@@ -111,6 +121,13 @@ pub struct Overlay {
     lit: [f32; 4],
     dim: f32,
     pub animate: bool,
+    /// The magnifier with the colour is wanted.
+    lens: bool,
+    /// So is the window that lights up under the pointer.
+    guess: bool,
+    text: Option<Text>,
+    /// Another number: the bar of the words is not as it was.
+    stamp: usize,
     bar: Option<Bar>,
     bar_moved: (i32, i32),
     over: Option<Id>,
@@ -121,7 +138,7 @@ pub struct Overlay {
 }
 
 impl Overlay {
-    pub fn new(g: Rc<Gfx>, shot: Shot, view: Canvas, mouse: (i32, i32), last: Option<R>) -> Overlay {
+    pub fn new(g: Rc<Gfx>, shot: Shot, view: Canvas, mouse: (i32, i32), last: Option<R>, lens: bool, guess: bool) -> Overlay {
         let all = R::new(0, 0, shot.w, shot.h);
         let mut o = Overlay {
             g,
@@ -147,6 +164,10 @@ impl Overlay {
             lit: [0.0; 4],
             dim: 1.0,
             animate: true,
+            lens,
+            guess,
+            text: None,
+            stamp: 0,
             bar: None,
             bar_moved: (0, 0),
             over: None,
@@ -174,18 +195,17 @@ impl Overlay {
         self.shot.monitors.iter().min_by_key(far).unwrap()
     }
 
-    /// The topmost window under a point, else its whole monitor.
+    /// The topmost window under a point, else its whole monitor; nothing if nobody asked to guess.
     fn window_at(&self, x: i32, y: i32) -> Option<R> {
+        if !self.guess {
+            return None;
+        }
         self.shot.windows.iter().find(|r| r.has(x, y)).copied().or_else(|| Some(self.monitor_at(x, y).all))
     }
 
     fn scale(&self) -> f32 {
         let (x, y) = self.sel.map_or(self.mouse, |s| (s.r - 1, s.b - 1));
         self.monitor_at(x, y).scale
-    }
-
-    pub fn can_redo(&self) -> bool {
-        !self.redo.is_empty()
     }
 
     pub fn has_drawings(&self) -> bool {
@@ -274,6 +294,7 @@ impl Overlay {
                 self.touch_at(i);
             }
             Drag::Button(_) => self.over = self.key_at(x, y),
+            Drag::Words { x: ax, y: ay, from, moved } => self.text_drag(x, y, from, moved, (ax, ay)),
             Drag::Bar { x: ax, y: ay } => {
                 self.bar_moved = (x - ax, y - ay);
             }
@@ -299,6 +320,9 @@ impl Overlay {
         if self.on_bar(x, y) {
             self.drag = Drag::Bar { x: x - self.bar_moved.0, y: y - self.bar_moved.1 };
             return;
+        }
+        if self.reading() {
+            return self.text_down(x, y, double);
         }
         let typed = self.typing.is_some();
         self.finish_typing();
@@ -394,9 +418,17 @@ impl Overlay {
         self.mouse_move(x, y, false);
     }
 
-    /// The right button: a step back, as Esc.
+    /// The right button: over the words their menu, else a step back.
+    pub fn right(&mut self) {
+        if self.reading() && !self.waits() { self.acts.push(Act::TextMenu) } else { self.back() }
+    }
+
+    /// A step back, as Esc.
     pub fn back(&mut self) {
-        if self.typing.is_some() {
+        if self.reading() {
+            self.drag = Drag::None;
+            if self.has_chosen() { self.choose(None) } else { self.read_end() }
+        } else if self.typing.is_some() {
             self.finish_typing();
         } else if self.drag != Drag::None {
             if let Some(d) = self.draft.take() {
@@ -422,7 +454,7 @@ impl Overlay {
     }
 
     pub fn wheel(&mut self, up: bool) {
-        if self.sel.is_some() {
+        if self.sel.is_some() && !self.reading() {
             let i = if up { (self.size + 1).min(2) } else { self.size.saturating_sub(1) };
             self.press(Id::Size(i));
             self.sync();
@@ -448,6 +480,20 @@ impl Overlay {
             self.sync();
             return taken;
         }
+        if self.reading() {
+            match (k, vk as u8, ctrl) {
+                (VK_RETURN, _, _) | (_, b'C', true) if !self.words().is_empty() => self.acts.push(Act::Words),
+                (_, b'A', true) => self.choose_all(),
+                (_, b'R', true) => self.hide(),
+                (_, b'T', true) => self.read_end(),
+                (_, b'Z', true) => self.press(if shift { Id::Redo } else { Id::Undo }),
+                (_, b'Y', true) => self.press(Id::Redo),
+                _ => return false,
+            }
+            self.stamp += 1;
+            self.sync();
+            return true;
+        }
         let far = if shift { 10 } else { 1 };
         let step = match k {
             VK_LEFT => Some((-far, 0)),
@@ -466,7 +512,7 @@ impl Overlay {
                     self.sel = self.last;
                     self.snap_lit();
                 }
-                (_, b'C', _) => {
+                (_, b'C', _) if self.lens => {
                     let (x, y) = self.mouse;
                     self.acts.push(Act::Colour(self.shot.px.px()[(y * self.shot.w + x) as usize]));
                 }
@@ -625,6 +671,8 @@ impl Overlay {
                     self.notes.remove(i);
                 }
             }
+            Id::Hide => self.hide(),
+            Id::Back => self.read_end(),
             Id::Do(a) => {
                 self.finish_typing();
                 self.acts.push(a);
@@ -722,6 +770,9 @@ impl Overlay {
         if self.on_bar(x, y) {
             return if self.key_at(x, y).is_some() { IDC_HAND } else { IDC_ARROW };
         }
+        if self.reading() {
+            return if self.on_words(x, y) || matches!(self.drag, Drag::Words { .. }) { IDC_IBEAM } else { IDC_ARROW };
+        }
         let p = (x as f32, y as f32);
         if self.grip_at(p).is_some() {
             return IDC_CROSS;
@@ -763,7 +814,7 @@ impl Overlay {
 
     /// Something still moves or waits: call `tick` in a few milliseconds.
     pub fn busy(&self) -> bool {
-        self.dim < 1.0 || self.lit_now() != self.lit_target() || (self.over.is_some() && self.tip.is_none() && self.drag == Drag::None)
+        self.dim < 1.0 || self.waits() || self.lit_now() != self.lit_target() || (self.over.is_some() && self.tip.is_none() && self.drag == Drag::None)
     }
 
     pub fn tick(&mut self) {
@@ -777,6 +828,7 @@ impl Overlay {
             let d = to[i] - self.lit[i];
             self.lit[i] = if d.abs() < 1.5 || !self.animate { to[i] } else { self.lit[i] + d * 0.4 };
         }
+        self.text_tick();
         if self.over.is_some() && self.drag == Drag::None && self.over_since.elapsed().as_millis() > 380 {
             self.tip = self.over;
         }
@@ -853,6 +905,8 @@ impl Overlay {
                 self.shown_ink(),
                 self.shown_size(),
                 self.undo.is_empty(),
+                self.redo.is_empty(),
+                self.stamp,
             ),
             loupe: self.loupe().unwrap_or_default(),
             mouse: self.mouse,
@@ -883,7 +937,7 @@ impl Overlay {
     }
 
     fn loupe(&self) -> Option<R> {
-        if !self.choosing() {
+        if !self.lens || !self.choosing() {
             return None;
         }
         let (x, y) = self.mouse;
@@ -902,15 +956,18 @@ impl Overlay {
         }
         let m = self.monitor_at(self.mouse.0, self.mouse.1);
         let s = m.scale;
-        let mut parts = vec![(false, t("Виділіть область або клацніть вікно", "Drag an area or click a window"))];
+        let first = if self.guess { t("Виділіть область або клацніть вікно", "Drag an area or click a window") } else { t("Виділіть область", "Drag an area") };
+        let mut parts = vec![(false, first)];
         parts.push((true, "Enter"));
         parts.push((false, t("весь екран", "whole screen")));
         if self.last.is_some() {
             parts.push((true, "R"));
             parts.push((false, t("минула область", "last area")));
         }
-        parts.push((true, "C"));
-        parts.push((false, t("колір", "colour")));
+        if self.lens {
+            parts.push((true, "C"));
+            parts.push((false, t("колір", "colour")));
+        }
         parts.push((true, "Esc"));
         parts.push((false, t("вихід", "exit")));
         let w: f32 = parts.iter().map(|p| hint_part(&self.g, p, s)).sum::<f32>() + 22.0 * s;
@@ -926,7 +983,13 @@ impl Overlay {
         let id = self.tip?;
         let bar = self.bar.as_ref()?;
         let key = self.key_rect(id)?;
-        let (name, keys) = words(id);
+        let (_, keys) = words(id);
+        // a key with its name on it needs only the keys that do the same
+        let name = match id {
+            Id::Do(Act::Words | Act::Table) => return None,
+            Id::Hide if !self.has_chosen() => t("Пошта, телефони, номери карток", "Mail, telephones, card numbers").to_string(),
+            _ => self.name(id),
+        };
         let s = bar.s;
         let mut w = self.g.measure(&name, 12.0 * s, false).0 + 20.0 * s;
         if !keys.is_empty() {
@@ -959,38 +1022,30 @@ impl Overlay {
             keys.push((id, R::new(*x, rim, *x + w, rim + cell)));
             *x += w;
         };
+        if self.reading() {
+            return self.lay_text_bar(&sel, &m);
+        }
         for t in TOOLS {
             put(Id::Tool(t.0), cell, &mut x);
         }
-        put(Id::Do(Act::More), cell, &mut x);
+        x += split;
+        put(Id::Undo, cell, &mut x);
+        put(Id::Redo, cell, &mut x);
         let tools = R::new(0, 0, x + rim, h);
         x = tools.r + gap + rim;
         put(Id::Do(Act::Copy), (self.g.measure(words(Id::Do(Act::Copy)).0.as_str(), 14.0 * s, false).0 + 24.0 * s) as i32, &mut x);
         x += rim;
-        for a in [Act::Save, Act::Pin, Act::Ocr, Act::Share] {
+        for a in [Act::Save, Act::SaveAs, Act::Pin, Act::Ocr, Act::Share] {
             put(Id::Do(a), cell, &mut x);
         }
         x += split;
-        put(Id::Undo, cell, &mut x);
         put(Id::Do(Act::Close), cell, &mut x);
         let doing = R::new(tools.r + gap, 0, x + rim, h);
 
         // the colours have their place between the area and the bar
-        let (strip, away) = (d(32.0), d(56.0));
+        let strip = d(32.0);
         let room = m.all.grow(-gap);
-        let w = doing.r;
-        let l = (sel.l + sel.r - w) / 2;
-        let mut at = R::new(l, sel.b + away, l + w, sel.b + away + h);
-        let mut under = false;
-        if at.b > room.b {
-            under = true;
-            at = at.shift(0, sel.t - away - h - at.t);
-            if at.t < room.t {
-                under = false;
-                at = at.shift(0, sel.b.min(room.b) - h - gap - at.t); // no room outside: over the area's foot
-            }
-        }
-        at = at.shift(self.bar_moved.0, self.bar_moved.1).inside(&room);
+        let (at, mut under) = self.bar_place(&sel, &room, doing.r, h, d(56.0), gap);
         for k in &mut keys {
             k.1 = k.1.shift(at.l, at.t);
         }
@@ -1000,7 +1055,8 @@ impl Overlay {
             let (dot, dash, edge) = (d(23.0), d(21.0), d(6.5));
             let inks = if kind == Tool::Blur { 0 } else { INKS.len() as i32 };
             let part = if inks > 0 { d(10.0) } else { 0 };
-            let w = 2 * edge + inks * dot + part + 3 * dash;
+            let bin = if self.picked.is_some() { split + cell } else { 0 };
+            let w = 2 * edge + inks * dot + part + 3 * dash + bin;
             let tool = keys.iter().find(|k| k.0 == Id::Tool(self.tool)).unwrap().1;
             under = if under { at.b + gap + strip <= room.b } else { at.t - gap - strip < room.t };
             let t = if under { at.b + gap } else { at.t - gap - strip };
@@ -1014,9 +1070,67 @@ impl Overlay {
                 let l = card.l + edge + inks * dot + part + i * dash;
                 keys.push((Id::Size(i as usize), R::new(l, card.t, l + dash, card.b)));
             }
+            if bin > 0 {
+                let t = card.t + (strip - cell) / 2;
+                keys.push((Id::Trash, R::new(card.r - edge - cell, t, card.r - edge, t + cell)));
+            }
             cards.push(card);
         }
         self.bar = Some(Bar { r: at, cards, s, keys });
+    }
+
+    /// By the area: under it, over it (then true), or on its foot when there is no room outside.
+    fn bar_place(&self, sel: &R, room: &R, w: i32, h: i32, away: i32, gap: i32) -> (R, bool) {
+        let l = (sel.l + sel.r - w) / 2;
+        let mut at = R::new(l, sel.b + away, l + w, sel.b + away + h);
+        let mut under = false;
+        if at.b > room.b {
+            under = true;
+            at = at.shift(0, sel.t - away - h - at.t);
+            if at.t < room.t {
+                under = false;
+                at = at.shift(0, sel.b.min(room.b) - h - gap - at.t);
+            }
+        }
+        (at.shift(self.bar_moved.0, self.bar_moved.1).inside(room), under)
+    }
+
+    /// The bar over the words found: keys with their names on them.
+    fn lay_text_bar(&mut self, sel: &R, m: &Monitor) {
+        let s = m.scale;
+        let d = |v: f32| (v * s).round() as i32;
+        let (cell, rim, gap) = (d(28.0), d(3.0), d(8.0));
+        let (mut keys, mut x) = (vec![], rim);
+        let mut put = |id, w: i32| {
+            keys.push((id, R::new(x, rim, x + w, rim + cell)));
+            x += w + d(2.0);
+        };
+        let all = self.text_keys();
+        if all.is_empty() {
+            put(Id::Back, self.g.measure(self.text_word(), 14.0 * s, false).0 as i32 + d(52.0));
+        } else {
+            for (id, _) in all {
+                put(id, self.g.measure(&self.name(id), 14.0 * s, false).0 as i32 + d(42.0));
+            }
+            x += d(9.0);
+            keys.push((Id::Back, R::new(x, rim, x + cell, rim + cell)));
+            x += cell + d(2.0);
+        }
+        let room = m.all.grow(-gap);
+        let (at, _) = self.bar_place(sel, &room, x + rim - d(2.0), cell + 2 * rim, d(12.0), gap);
+        for k in &mut keys {
+            k.1 = k.1.shift(at.l, at.t);
+        }
+        self.bar = Some(Bar { r: at, cards: vec![at], s, keys });
+    }
+
+    /// A key's name as it stands now: over the words some keys change theirs.
+    fn name(&self, id: Id) -> String {
+        match id {
+            Id::Do(Act::Words) if self.has_chosen() => t("Копіювати виділене", "Copy selected").into(),
+            Id::Hide if self.has_chosen() => t("Приховати виділене", "Hide selected").into(),
+            _ => words(id).0,
+        }
     }
 
     /// The kind of the drawing the colours are for; Select: there is none.
@@ -1089,15 +1203,31 @@ impl Overlay {
                 }
                 c.unclip();
             }
-            me.paint_frame(c, &lit);
-            me.paint_picked(c);
-            me.paint_hint(c, r);
-            me.paint_label(c);
-            me.paint_bar(c, r);
-            me.paint_loupe(c, r);
-            me.paint_tip(c);
+            if !me.reading() {
+                me.paint_over(c, r, &lit);
+            }
             c.rt.PopAxisAlignedClip();
         });
+        if me.reading() {
+            me.view.pixels(|p| me.paint_veil(p, r));
+            me.view.draw(|c| {
+                c.clip(r);
+                me.paint_chosen(c);
+                me.paint_over(c, r, &lit);
+                c.unclip();
+            });
+        }
+    }
+
+    /// Everything that is not in the picture.
+    fn paint_over(&self, c: &Canvas, r: &R, lit: &R) {
+        self.paint_frame(c, lit);
+        self.paint_picked(c);
+        self.paint_hint(c, r);
+        self.paint_label(c);
+        self.paint_bar(c, r);
+        self.paint_loupe(c, r);
+        self.paint_tip(c);
     }
 
     /// The blurred parts, worked out once for each place and strength.
@@ -1131,7 +1261,7 @@ impl Overlay {
         let w = (1.5 * s).round().max(1.0);
         let o = rf(lit.l as f32 - w, lit.t as f32 - w, lit.r as f32 + w, lit.b as f32 + w);
         c.edge(o, 0.0, w, 0xFFFFFFFF);
-        if matches!(self.drag, Drag::Draw | Drag::Note { .. } | Drag::Grip(_)) {
+        if self.reading() || matches!(self.drag, Drag::Draw | Drag::Note { .. } | Drag::Grip(_)) {
             return;
         }
         let (l, t, r, b) = (o.left + w / 2.0, o.top + w / 2.0, o.right - w / 2.0, o.bottom - w / 2.0);
@@ -1261,8 +1391,9 @@ impl Overlay {
             self.glass(c, card, s);
         }
         let down = if let Drag::Button(id) = self.drag { Some(id) } else { None };
+        let idle: Vec<Id> = self.text_keys().iter().filter(|k| !k.1).map(|k| k.0).collect();
         for (id, r) in &bar.keys {
-            let off = *id == Id::Undo && self.undo.is_empty();
+            let off = (*id == Id::Undo && self.undo.is_empty()) || (*id == Id::Redo && self.redo.is_empty()) || idle.contains(id);
             let hot = self.over == Some(*id) && !off;
             let push = hot && down == Some(*id);
             let (mx, my) = ((r.l + r.r) as f32 / 2.0, (r.t + r.b) as f32 / 2.0);
@@ -1288,17 +1419,31 @@ impl Overlay {
                     c.fill(r.f(), 5.0 * s, if hot && !push { ink::ON_HI } else { ink::MAIN });
                     c.text_mid(g, &words(*id).0, mx, my, 14.0 * s, false, 0xFFFFFFFF);
                 }
+                Id::Do(Act::Words | Act::Table) | Id::Hide => {
+                    if *id == Id::Do(Act::Words) {
+                        c.fill(r.f(), 5.0 * s, if hot && !push { ink::ON_HI } else { ink::MAIN });
+                    } else if hot {
+                        c.fill(r.f(), 5.0 * s, if push { ink::CHIP } else { ink::HOT });
+                    }
+                    let argb = if off { ink::OFF } else { ink::TX };
+                    c.icon(g, sign(*id), r.l as f32 + 18.0 * s, my, 16.0 * s, argb);
+                    c.text_mid(g, &self.name(*id), (r.l as f32 + 31.0 * s + r.r as f32 - 11.0 * s) / 2.0, my, 14.0 * s, false, argb);
+                }
+                Id::Back if bar.keys.len() == 1 => {
+                    let word = self.text_word();
+                    c.text(g, word, r.l as f32 + 11.0 * s, my - g.measure(word, 14.0 * s, false).1 / 2.0, 14.0 * s, false, ink::TX);
+                    c.icon(g, "x", r.r as f32 - 15.0 * s, my, 16.0 * s, if hot { ink::TX } else { ink::TX2 });
+                    if self.waits() {
+                        self.paint_wait(c, r.l as f32 + 11.0 * s, r.b as f32 - 3.0 * s, r.w() as f32 - 22.0 * s, s);
+                    }
+                }
                 _ => {
                     let on = *id == Id::Tool(self.tool);
                     if on || hot {
                         c.fill(r.f(), 5.0 * s, if push { ink::CHIP } else { ink::HOT });
                     }
                     let argb = if off { ink::OFF } else { ink::TX };
-                    if *id == Id::Do(Act::More) {
-                        [-5.25, 0.0, 5.25].iter().for_each(|x| c.dot(mx + x * s, my, 1.2 * s, argb));
-                    } else {
-                        c.icon(g, sign(*id), mx, my, 18.0 * s, argb);
-                    }
+                    c.icon(g, sign(*id), mx, my, 18.0 * s, argb);
                     if on {
                         let w = r.w() as f32 * 0.2;
                         c.fill(rf(mx - w, r.b as f32 - 4.0 * s, mx + w, r.b as f32 - 2.0 * s), s, ink::MARK);
@@ -1306,7 +1451,8 @@ impl Overlay {
                 }
             }
         }
-        for (a, b, h) in [(Id::Do(Act::Share), Id::Undo, 9.0), (Id::Ink(5), Id::Size(0), 8.0)] {
+        let parts = [(Id::Tool(Tool::Blur), Id::Undo, 9.0), (Id::Do(Act::Share), Id::Do(Act::Close), 9.0), (Id::Ink(5), Id::Size(0), 8.0), (Id::Size(2), Id::Trash, 8.0), (Id::Hide, Id::Back, 9.0)];
+        for (a, b, h) in parts {
             if let (Some(a), Some(b)) = (self.key_rect(a), self.key_rect(b)) {
                 let x = ((a.r + b.l) / 2) as f32;
                 let mid = (a.t + a.b) as f32 / 2.0;
@@ -1510,10 +1656,16 @@ pub const TOOLS: [(Tool, &str, char); 10] = [
     (Tool::Blur, "blur", 'B'),
 ];
 
-fn sign(id: Id) -> &'static str {
+pub fn sign(id: Id) -> &'static str {
     match id {
         Id::Tool(k) => TOOLS.iter().find(|t| t.0 == k).unwrap().1,
         Id::Undo => "undo",
+        Id::Redo => "redo",
+        Id::Trash => "trash",
+        Id::Hide => "hide",
+        Id::Do(Act::Copy | Act::Words) => "copy",
+        Id::Do(Act::Table) => "table",
+        Id::Do(Act::SaveAs) => "saveas",
         Id::Do(Act::Save) => "save",
         Id::Do(Act::Pin) => "pin",
         Id::Do(Act::Ocr) => "ocr",
@@ -1523,7 +1675,7 @@ fn sign(id: Id) -> &'static str {
 }
 
 /// A key's name and the keys that do the same.
-fn words(id: Id) -> (String, &'static str) {
+pub fn words(id: Id) -> (String, &'static str) {
     let (name, keys) = match id {
         Id::Tool(k) => match k {
             Tool::Select => (t("Вибрати й рухати", "Pick and move"), "V"),
@@ -1547,15 +1699,19 @@ fn words(id: Id) -> (String, &'static str) {
             (names.split('|').nth(i).unwrap(), t("коліщатко миші", "mouse wheel"))
         }
         Id::Undo => (t("Скасувати", "Undo"), "Ctrl+Z"),
-        Id::Redo => (t("Повернути", "Redo"), "Ctrl+Y"),
-        Id::Trash => (t("Видалити вибране", "Delete the chosen"), "Delete"),
+        Id::Redo => (t("Повторити", "Redo"), "Ctrl+Y"),
+        Id::Trash => (t("Видалити малюнок", "Delete the drawing"), "Delete"),
+        Id::Hide => (t("Приховати контакти", "Hide contacts"), "Ctrl+R"),
+        Id::Back => (t("Назад до малювання", "Back to drawing"), "Esc"),
         Id::Do(a) => match a {
             Act::Copy => (t("Копіювати", "Copy"), "Ctrl+C"),
             Act::Save => (t("Зберегти", "Save"), "Ctrl+S"),
-            Act::Pin => (t("Закріпити поверх вікон", "Pin over windows"), "Ctrl+P"),
-            Act::Ocr => (t("Скопіювати текст", "Copy the text"), "Ctrl+T"),
+            Act::Pin => (t("Закріпити на екрані", "Pin to the screen"), "Ctrl+P"),
+            Act::SaveAs => (t("Зберегти як…", "Save as…"), "Ctrl+Shift+S"),
+            Act::Ocr => (t("Текст на знімку", "Read the text"), "Ctrl+T"),
+            Act::Words => (t("Копіювати весь текст", "Copy all the text"), "Ctrl+C"),
+            Act::Table => (t("Як таблицю", "As a table"), ""),
             Act::Share => (t("Поділитися", "Share"), "Ctrl+E"),
-            Act::More => (t("Ще", "More"), ""),
             _ => (t("Закрити", "Close"), "Esc"),
         },
     };

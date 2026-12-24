@@ -15,7 +15,7 @@ if not found or not found.group(1).strip():
 out.write_text(f"""{found.group(1).strip()}
 
 ### Install
-Download `{installer.name}` below and run it. It installs for the current user without administrator rights; Windows 10 1809 or later. A copy that is already installed updates itself: Settings › Update and restart.
+Download `{installer.name}` below and run it. It installs for the current user without administrator rights; Windows 10 1809 or later. A copy that is already installed updates itself: from its settings or from the menu of the tray icon.
 
 The installer is not code-signed, so Windows SmartScreen will warn on first start: choose «More info», then «Run anyway».
 

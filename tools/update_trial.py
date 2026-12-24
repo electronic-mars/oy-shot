@@ -6,7 +6,7 @@ import ctypes, functools, glob, http.server, json, os, re, shutil, subprocess, s
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from apart import SI, PI, KEY, check, find, k, post, station, u, until
+from apart import SI, PI, KEY, check, find, k, post, press, station, u, until
 import apart
 from make_update_key import pair
 
@@ -110,9 +110,7 @@ def main():
         check("by itself it found the new version and said so", bool(until(lambda: find("OYShot.Toast"), 10)) and f"told={NEW}" in ini())
         start(desk, program)
         s = until(lambda: find("OYShot.Panel"))
-        for _ in range(13):  # the key beside the version is the last one before the cross
-            post(s, KEY, 0x09)
-        post(s, KEY, 0x20)
+        press(s, *[0x09] * 5, 0x20, 0x09, 0x09, 0x20)  # the last page, and on it the key of the update
         got = until(lambda: f"/{second.name}" in asked, 10)
         time.sleep(1.5)
         check("a download with a false signature was thrown away", bool(got) and not glob.glob(str(HOME / "update/*")) and find("OYShot.Main") and owner(find("OYShot.Main")) == was.pid)

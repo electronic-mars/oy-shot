@@ -266,7 +266,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
                     match (p, path) {
                         (Part::Body, Some(f)) => _ = ShellExecuteW(None, w!("open"), &HSTRING::from(f.as_os_str()), None, None, SW_SHOWNORMAL),
                         (Part::Folder, Some(f)) => reveal(&f),
-                        (Part::Body, None) if newer => crate::panel::show(),
+                        (Part::Body, None) if newer => crate::panel::about(),
                         _ => {}
                     }
                 }

@@ -1,4 +1,7 @@
 1 ICON "oyshot.ico"
+2 ICON "tray.ico"
+3 ICON "tray-white.ico"
+4 ICON "tray-black.ico"
 1 24 "oyshot.manifest"
 1 VERSIONINFO
 FILEVERSION @COMMAS@,0

@@ -13,7 +13,8 @@ use crate::lang::t;
 use crate::notes::Tool;
 use crate::output::{Pic, free_name};
 use crate::overlay::{Act, Id, Overlay};
-use crate::panel::{self, Item, View};
+use crate::menu::{self, Line};
+use crate::panel::{self, Item, Page, View};
 use crate::settings::{Hotkey, PRINT, Settings, key_name};
 use crate::toast::{self, Art, Card};
 use crate::update::{self, State, Why};
@@ -129,14 +130,14 @@ impl Test<'_> {
 /// 0 when all is well.
 pub fn run(dir: &Path) -> i32 {
     std::fs::create_dir_all(dir).unwrap();
-    crate::lang::set(true);
+    crate::lang::set("uk");
     let g = Rc::new(Gfx::new().unwrap());
     let shot = desk(&g);
     let clean = shot.px.px().to_vec();
     let (w, h) = (shot.w, shot.h);
     let first = shot.monitors[0].all;
     let view = Canvas::new(&g, w, h).unwrap();
-    let o = Overlay::new(g.clone(), shot, view, (900, 900), Some(R::new(500, 600, 900, 900)));
+    let o = Overlay::new(g.clone(), shot, view, (900, 900), Some(R::new(500, 600, 900, 900)), true, true);
     let mut t = Test { o, dir, log: vec![], bad: 0 };
 
     // choosing
@@ -294,6 +295,9 @@ pub fn run(dir: &Path) -> i32 {
         t.o.dirty.push(R::new(0, 0, w, h));
         t.look(name, m);
     }
+    let k = |id| t.o.key_rect(id).map(|r| ((r.l + r.r) / 2 - 3100, (r.t + r.b) / 2 - 1700)).unwrap();
+    let from = [Id::Undo, Id::Redo, Id::Do(Act::Save), Id::Do(Act::SaveAs), Id::Do(Act::Pin), Id::Do(Act::Ocr), Id::Do(Act::Share), Id::Do(Act::Close)].map(|i| format!("{i:?} {:?}", k(i)));
+    t.log.push(format!("     the keys at 100 %, from the middle of the area's foot: {}", from.join(", ")));
     // a tip
     let r = t.o.key_rect(Id::Do(Act::Ocr)).unwrap();
     t.o.mouse_move(r.l + 5, r.t + 5, false);
@@ -301,6 +305,8 @@ pub fn run(dir: &Path) -> i32 {
     t.o.tick();
     t.look("13-tip", r.grow(260));
     t.whole("a tip");
+
+    words(&mut t);
 
     // Esc goes back a step at a time
     t.o.acts.clear();
@@ -317,12 +323,88 @@ pub fn run(dir: &Path) -> i32 {
     t.check("a taken name gets (2)", b != a);
     std::fs::remove_file(&a).unwrap();
 
+    // without the magnifier and the light of windows
+    let shot = desk(&g);
+    let view = Canvas::new(&g, shot.w, shot.h).unwrap();
+    t.o = Overlay::new(g.clone(), shot, view, (900, 900), None, false, false);
+    t.o.mouse_move(1000, 900, false);
+    t.settle();
+    t.look("19-plain", first);
+    t.click(1000, 900);
+    t.vk(VK_C, false, false);
+    t.check("a click takes no window, C no colour", t.o.sel.is_none() && t.o.acts.is_empty());
+    t.vk(VK_RETURN, false, false);
+    t.check("Enter still takes the whole monitor", t.o.sel == Some(first));
+
     others(&mut t, &g);
     t.log.push(format!("{} failed", t.bad));
     let report = t.log.join("\n");
     std::fs::write(dir.join("report.txt"), &report).unwrap();
     println!("{report}");
     t.bad as i32
+}
+
+/// The words in the area: read by Windows, chosen by the mouse, copied, hidden.
+fn words(t: &mut Test) {
+    let area = R::new(425, 520, 1500, 1010);
+    t.o.sel = Some(area);
+    t.o.mouse_move(area.l, area.t, false);
+    t.settle();
+    let clean = t.o.notes.len();
+    let pic = t.o.picture().unwrap();
+    t.vk(VK_T, true, false);
+    let acts = std::mem::take(&mut t.o.acts);
+    t.check("Ctrl+T asks for the text", acts == [Act::Ocr]);
+    t.o.read_begin();
+    (0..30).for_each(|_| t.o.tick());
+    t.look("14-text-looking", area.grow(150));
+    t.whole("looking for the text");
+    let lines = std::thread::spawn(move || crate::ocr::read(&pic)).join().unwrap().unwrap();
+    t.check(&format!("the words have places in the picture, lines: {}", lines.len()), lines.len() >= 8 && lines.iter().flatten().all(|w| w.r.w() > 0 && w.r.and(&R::new(0, 0, area.w(), area.h())) == w.r));
+    let (first, last) = (lines[0][0].clone(), lines[1].last().unwrap().clone());
+    let two = crate::ocr::joined(&lines[..2].to_vec());
+    t.o.read_done(lines);
+    t.look("15-text", area.grow(150));
+    t.whole("the words are lit");
+    let all = t.o.words();
+    let mid = |r: R| (area.l + (r.l + r.r) / 2, area.t + (r.t + r.b) / 2);
+    let (a, b) = (mid(first.r), mid(last.r));
+    t.drag(a, b);
+    t.check(&format!("the mouse chose two lines: {:?}", t.o.words()), t.o.words() == two && two.len() < all.len());
+    t.look("16-text-chosen", area.grow(150));
+    t.whole("two lines are chosen");
+    t.vk(VK_ESCAPE, false, false);
+    t.check("Esc lets the words go and stays", !t.o.has_chosen() && t.o.reading());
+    t.vk(VK_A, true, false);
+    t.check("Ctrl+A takes all", t.o.has_chosen() && t.o.words() == all);
+    t.vk(VK_ESCAPE, false, false);
+    t.click(a.0, a.1);
+    t.drag(a, (a.0 + 6, a.1));
+    t.check("one word", t.o.words() == first.text);
+    t.vk(VK_R, true, false);
+    t.check("the word is hidden and is not copied", t.o.notes.len() == clean + 1 && !t.o.words().starts_with(&first.text) && t.o.words().len() < all.len());
+    t.o.mouse_move(b.0, b.1, false);
+    t.look("17-text-hidden", area.grow(150));
+    t.whole("a word is hidden");
+    t.vk(VK_Z, true, false);
+    t.check("and given back by undo", t.o.notes.len() == clean && t.o.words() == all);
+    t.vk(VK_C, true, false);
+    let acts = std::mem::take(&mut t.o.acts);
+    t.check("Ctrl+C copies the words", acts == [Act::Words]);
+    t.o.right();
+    let acts = std::mem::take(&mut t.o.acts);
+    t.check("the right button asks for the menu", acts == [Act::TextMenu]);
+    t.vk(VK_ESCAPE, false, false);
+    t.check("Esc goes back to the drawing", !t.o.reading() && t.o.sel == Some(area));
+    t.o.read_begin();
+    t.o.read_done(vec![]);
+    t.look("18-text-none", area.grow(150));
+    t.button(Id::Back);
+    t.whole("the light is back");
+    let (table, plain, private) = crate::overlay::text::sample();
+    t.check(&format!("columns are a table: {table:?}"), table.as_deref() == Some("Item\tPrice\nGreen tea\t120\nMilk\t45"));
+    t.check("plain words are none", plain.is_none());
+    t.check(&format!("a telephone, an address and a card are private, a date and a sum are not: {private}"), private == 3);
 }
 
 /// What has no overlay: the settings, the notice, the recogniser, the settings file.
@@ -364,7 +446,8 @@ fn others(t: &mut Test, g: &Gfx) {
     let (mut set, first) = Settings::load(&file);
     t.check("the first start is known", first);
     set.jpeg = true;
-    set.ukrainian = false;
+    set.language = "en".into();
+    (set.loupe, set.mono) = (false, true);
     set.folder = t.dir.join("Папка з пробілом");
     set.area = Hotkey { mods: 6, vk: 0x58 };
     set.save(&file);
@@ -372,18 +455,51 @@ fn others(t: &mut Test, g: &Gfx) {
     t.check("the settings came through writing and reading", !first && again == set);
     t.check("the name of a key", key_name(set.area) == "Ctrl+Shift+X");
 
-    set.ukrainian = true;
-    set.jpeg = false;
-    let mut v = View { set, taken: [false, true], auto: false, snip: true, lightshot: true, update: State::Available("0.2.0".into()), glass: true, over: Some(Item::Folder), focus: Some(Item::Notice), catching: None };
+    std::fs::write(&file, "ukrainian=1\nmono=1\nloupe=0\n").unwrap();
+    let (old, _) = Settings::load(&file);
+    t.check("the language chosen in 0.1 is kept", old.language == "uk" && old.mono && !old.loupe && old.windows);
+
+    (set.language, set.jpeg) = ("uk".into(), false);
+    let mut v = View { page: Page::Keys, set, taken: [false, true], auto: false, snip: true, lightshot: true, update: State::Available("0.2.0".into()), glass: true, over: Some(Item::Page(Page::Files)), focus: None, catching: None };
+    v.set.loupe = true;
     v.set.folder = "D:\\Документи\\Дуже довгий шлях\\що не вміщується\\в рядок налаштувань цілком\\Знімки".into();
-    keep(t, "20-settings-125.png", &panel::draw(g, &v, 1.25));
-    crate::lang::set(false);
-    v.set.ukrainian = false;
+    let pages = [(Page::Keys, "keys"), (Page::Shot, "picture"), (Page::Files, "files"), (Page::General, "general"), (Page::About, "about")];
+    for (page, name) in pages {
+        v.page = page;
+        v.focus = (page == Page::Files).then_some(Item::Notice);
+        keep(t, &format!("20-settings-{name}-125.png"), &panel::draw(g, &v, 1.25).view);
+    }
+    crate::lang::set("en");
+    v.set.language = "en".into();
     v.set.area = Hotkey { mods: 0, vk: PRINT };
     v.catching = Some(Item::Full);
+    (v.set.loupe, v.set.windows, v.set.mono) = (false, false, true);
     v.update = State::Failed(Why::Network);
-    keep(t, "21-settings-en-100.png", &panel::draw(g, &v, 1.0));
-    crate::lang::set(true);
+    for (page, name) in pages {
+        v.page = page;
+        keep(t, &format!("21-settings-{name}-en-100.png"), &panel::draw(g, &v, 1.0).view);
+    }
+    v.update = State::Loading(62);
+    keep(t, "22-settings-loading.png", &panel::draw(g, &v, 1.25).view);
+    crate::lang::set("uk");
+
+    let lines = vec![
+        Line::new(0, "", "OY Shot", "0.1.1"),
+        Line::new(1, "area", "Знімок області", "Ctrl+Shift+X"),
+        Line::new(2, "timer", "Область через 3 секунди", ""),
+        Line::new(3, "monitor", "Весь екран у файл", "Shift+PrtScn"),
+        Line::default(),
+        Line { off: true, ..Line::new(4, "table", "Копіювати як таблицю", "Ctrl+C") },
+        Line { main: true, ..Line::new(5, "update", "Оновити до 0.2.0", "") },
+        Line { off: true, bar: Some(62), ..Line::new(5, "update", "Завантажую оновлення", "62 %") },
+        Line::new(6, "power", "Вийти", ""),
+    ];
+    let size = menu::size(g, &lines, 1.25);
+    keep(t, "23-menu.png", &menu::draw(g, &lines, size, 1.25, Some(1), 0, true));
+    let many: Vec<Line> = (1..30).map(|i| Line { on: i == 9, ..Line::new(i, "", &format!("Мова {i}"), "") }).collect();
+    let (w, h) = menu::size(g, &many, 1.25);
+    t.check("a long list is longer than what is seen of it", h > 425);
+    keep(t, "24-list.png", &menu::draw(g, &many, (w.max(190), 425), 1.25, Some(11), 160, true));
 
     for (what, ok) in update::selftest() {
         t.check(what, ok);
@@ -408,7 +524,7 @@ fn others(t: &mut Test, g: &Gfx) {
         c.draw(|c| lines.iter().enumerate().for_each(|(i, l)| c.text(g, l, 16.0, 12.0 + 30.0 * i as f32, 15.0, bold, 0xFF2A2D33)));
         let pic = Pic { px: c.pixels(|p| p.to_vec()), w: 460, h: 90 };
         let started = Instant::now();
-        let got = std::thread::spawn(move || crate::ocr::read(&pic)).join().unwrap().unwrap_or_else(|e| e.to_string());
+        let got = std::thread::spawn(move || crate::ocr::read(&pic)).join().unwrap().map_or_else(|e| e.to_string(), |l| crate::ocr::joined(&l));
         t.check(&format!("text read, {name}, in {:.0} ms: {got:?}", started.elapsed().as_secs_f64() * 1e3), got == lines.join("\n"));
     }
 }

@@ -1,5 +1,5 @@
 //! A picture left over all windows: dragged by any place, resized by the wheel, seen through with
-//! Ctrl and the wheel, closed by a double click.
+//! Ctrl and the wheel, closed by a double click. Also the picture Windows' "Share" stands over.
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
@@ -20,11 +20,15 @@ struct Pin {
     alpha: f32,
 }
 
-pub fn show(pic: Pic, x: i32, y: i32) -> HWND {
+pub fn show(pic: Pic, x: i32, y: i32) {
+    lay(pic, x, y, WS_EX_TOPMOST);
+}
+
+pub fn lay(pic: Pic, x: i32, y: i32, top: WINDOW_EX_STYLE) -> HWND {
     let mut dib = Dib::new(pic.w, pic.h).unwrap();
     dib.px_mut().copy_from_slice(&pic.px);
     let place = R::new(x, y, x + pic.w, y + pic.h);
-    let h = win::make(w!("OYShot.Pin"), proc, "OY Shot", WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED, WS_POPUP, place);
+    let h = win::make(w!("OYShot.Pin"), proc, "OY Shot", top | WS_EX_TOOLWINDOW | WS_EX_LAYERED, WS_POPUP, place);
     let state = Box::new(Pin { pic, dib, zoom: 1.0, alpha: 1.0 });
     unsafe {
         SetWindowLongPtrW(h, GWLP_USERDATA, Box::into_raw(state) as isize);
@@ -86,25 +90,27 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
                 _ => {}
             },
             WM_RBUTTONUP => {
-                let menu = CreatePopupMenu().unwrap();
-                for (id, name) in [
-                    (1, t("Копіювати\tCtrl+C", "Copy\tCtrl+C")),
-                    (2, t("Зберегти\tCtrl+S", "Save\tCtrl+S")),
-                    (3, t("Початковий розмір", "Original size")),
-                    (4, t("Закрити\tEsc", "Close\tEsc")),
-                ] {
-                    _ = AppendMenuW(menu, MF_STRING, id, &HSTRING::from(name));
-                }
+                use crate::menu::{Line, choose};
                 let (x, y) = win::pointer();
-                let id = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, x, y, None, h, None);
-                _ = DestroyMenu(menu);
-                match id.0 {
-                    3 => {
+                let lines = vec![
+                    Line::new(1, "copy", t("Копіювати", "Copy"), "Ctrl+C"),
+                    Line::new(2, "save", t("Зберегти", "Save"), "Ctrl+S"),
+                    Line { off: (*p).zoom == 1.0, ..Line::new(3, "area", t("Початковий розмір", "Original size"), "") },
+                    Line::default(),
+                    Line::new(4, "x", t("Закрити", "Close"), "Esc"),
+                ];
+                let id = choose(h, lines, R::new(x, y, x, y));
+                if !IsWindow(Some(h)).as_bool() {
+                    return LRESULT(0);
+                }
+                match id {
+                    Some(3) => {
                         (*p).zoom = 1.0;
                         resize(h, &*p, x, y);
                     }
-                    4 => _ = DestroyWindow(h),
-                    id => command(h, &*p, id),
+                    Some(4) => _ = DestroyWindow(h),
+                    Some(id) => command(h, &*p, id),
+                    None => {}
                 }
             }
             WM_DPICHANGED => {} // the picture stays pixel for pixel on any monitor

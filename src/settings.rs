@@ -29,7 +29,14 @@ pub struct Settings {
     pub updates: bool,
     /// The newer version already told of.
     pub told: String,
-    pub ukrainian: bool,
+    /// Its code in `lang::ALL`.
+    pub language: String,
+    /// The magnifier with the colour beside the pointer.
+    pub loupe: bool,
+    /// The window under the pointer lights up, and a click takes it.
+    pub windows: bool,
+    /// The sign in the tray is white or black, as the taskbar needs.
+    pub mono: bool,
     pub area: Hotkey,
     pub full: Hotkey,
 }
@@ -50,7 +57,10 @@ impl Settings {
             notice: true,
             updates: true,
             told: String::new(),
-            ukrainian: lang::ukrainian_here(),
+            language: lang::usual().into(),
+            loupe: true,
+            windows: true,
+            mono: false,
             area: Hotkey { mods: shift, vk: PRINT },
             full: Hotkey { mods: MOD_CONTROL.0 | shift, vk: PRINT },
         }
@@ -70,7 +80,11 @@ impl Settings {
                 "notice" => s.notice = on,
                 "updates" => s.updates = on,
                 "told" => s.told = v.into(),
-                "ukrainian" => s.ukrainian = on,
+                "language" => s.language = v.into(),
+                "ukrainian" => s.language = if on { "uk" } else { "en" }.into(), // written by 0.1
+                "loupe" => s.loupe = on,
+                "windows" => s.windows = on,
+                "mono" => s.mono = on,
                 "area" => s.area = key().unwrap_or(s.area),
                 "full" => s.full = key().unwrap_or(s.full),
                 _ => {}
@@ -84,14 +98,17 @@ impl Settings {
         let on = |b: bool| b as u8;
         // all of it: what is usual depends on Lightshot, and must not change behind one's back
         let text = format!(
-            "folder={}\njpeg={}\ncursor={}\nnotice={}\nupdates={}\ntold={}\nukrainian={}\narea={}\nfull={}\n",
+            "folder={}\njpeg={}\ncursor={}\nnotice={}\nupdates={}\ntold={}\nlanguage={}\nloupe={}\nwindows={}\nmono={}\narea={}\nfull={}\n",
             self.folder.display(),
             on(self.jpeg),
             on(self.cursor),
             on(self.notice),
             on(self.updates),
             self.told,
-            on(self.ukrainian),
+            self.language,
+            on(self.loupe),
+            on(self.windows),
+            on(self.mono),
             key(self.area),
             key(self.full)
         );
@@ -172,6 +189,15 @@ pub fn set_autostart(on: bool) {
         } else {
             _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN, w!("OYShot"));
         }
+    }
+}
+
+/// Whether the taskbar is light.
+pub fn light_taskbar() -> bool {
+    unsafe {
+        let (mut v, mut n) = (0u32, 4u32);
+        let key = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
+        RegGetValueW(HKEY_CURRENT_USER, key, w!("SystemUsesLightTheme"), RRF_RT_REG_DWORD, None, Some(&mut v as *mut _ as _), Some(&mut n)).is_ok() && v != 0
     }
 }
 
