@@ -2,7 +2,7 @@
 
 A small, fast screenshot tool for Windows 10 and 11: press a key, take an area, draw on it, send it on.
 
-**[Download](https://github.com/electronic-mars/OY-Shot/releases/latest)** · [Ways to say thanks](https://electronic-mars.github.io/#support)
+**[Download](https://github.com/electronic-mars/oy-shot/releases/latest)** · [Ways to say thanks](https://electronic-mars.github.io/#support)
 
 ![An area of an invoice chosen on a frozen screen: two sums are blurred, a line is highlighted, another is framed in red with an arrow and the words «Is this the total?», two numbered steps stand beside; under the area the tools, the colours and the Copy key](docs/screenshots/draw.webp)
 
@@ -53,7 +53,7 @@ A pinned picture is dragged by any place; the wheel resizes it, Ctrl+wheel makes
 
 ## Download
 
-Installers are attached to the [GitHub releases](https://github.com/electronic-mars/OY-Shot/releases). The installer is per-user and needs no administrator rights. It is not code-signed yet, so Windows SmartScreen will ask for confirmation on first start. After that the program updates itself from releases signed by its own key.
+Installers are attached to the [GitHub releases](https://github.com/electronic-mars/oy-shot/releases). The installer is per-user and needs no administrator rights. It is not code-signed yet, so Windows SmartScreen will ask for confirmation on first start. After that the program updates itself from releases signed by its own key.
 
 The interface is in English and Ukrainian.
 
@@ -91,7 +91,7 @@ OY Shot is free and made by one developer in their spare time. If it saves you t
 
 **[Ways to say thanks →](https://electronic-mars.github.io/#support)**
 
-A star on GitHub, a bug report or an idea in the [issues](https://github.com/electronic-mars/OY-Shot/issues) is thanks too.
+A star on GitHub, a bug report or an idea in the [issues](https://github.com/electronic-mars/oy-shot/issues) is thanks too.
 
 From the same developer: [OY Player](https://github.com/electronic-mars/OY), a video player that also cuts and annotates.
 

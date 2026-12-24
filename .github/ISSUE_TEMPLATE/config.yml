@@ -4,5 +4,5 @@ contact_links:
     url: https://electronic-mars.github.io/#support
     about: If the program saved you some time.
   - name: A security problem
-    url: https://github.com/electronic-mars/OY-Shot/security/advisories/new
+    url: https://github.com/electronic-mars/oy-shot/security/advisories/new
     about: Report it privately, not as a public issue.

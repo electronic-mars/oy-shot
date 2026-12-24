@@ -35,7 +35,7 @@ const PUBLIC_KEY: &str = match option_env!("OYSHOT_TRIAL_KEY") {
 /// this computer; a build without that variable knows only GitHub.
 const FEED: &str = match TRIAL {
     Some(page) => page,
-    None => "https://github.com/electronic-mars/OY-Shot/releases/latest/download/latest.json",
+    None => "https://github.com/electronic-mars/oy-shot/releases/latest/download/latest.json",
 };
 const TRIAL: Option<&str> = option_env!("OYSHOT_TRIAL_FEED");
 
